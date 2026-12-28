@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mantissa-perceptron"
-version = "0.1.0"
+version = "0.2.0"
 description = "A minimal, fast binary perceptron on the mantissa C engine"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -12,10 +12,7 @@ license = { text = "MIT" }
 authors = [{ name = "Tekin Ertekin" }]
 dependencies = [
     "numpy>=1.20",
-    # Engine: kept in sync with MANTISSA_PIP_NAME in _engine.py. Now published
-    # to PyPI, so this is a hard runtime dependency. A sibling mantissa/ dev
-    # checkout is still picked up automatically when present.
-    "mantissa-core>=0.2.1",
+    "mantissa-core>=0.2.12",
 ]
 
 [project.optional-dependencies]
@@ -28,3 +25,10 @@ Engine = "https://github.com/tekinertekin/mantissa"
 
 [tool.setuptools]
 packages = ["mantissa_perceptron"]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # numpy 2.x on Apple Accelerate emits spurious FPE RuntimeWarnings from the
+    # BLAS matmul kernel even on finite inputs (see bench/speed.py).
+    "ignore:.*encountered in matmul:RuntimeWarning",
+]

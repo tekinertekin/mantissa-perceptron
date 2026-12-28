@@ -11,7 +11,7 @@ from ._engine import MANTISSA_PIP_NAME, engine, load_mantissa
 from .perceptron import Perceptron
 from . import datasets
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["Perceptron", "datasets", "engine", "load_mantissa", "MANTISSA_PIP_NAME"]
 
 # Surface a missing engine at import time, but stay importable: dataset

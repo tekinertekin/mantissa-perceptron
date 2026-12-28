@@ -10,9 +10,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# PLACEHOLDER: the PyPI distribution name for mantissa is being finalized by
-# the packaging agent. Update this one constant (and pyproject.toml) when it
-# lands; nothing else references the pip name.
 MANTISSA_PIP_NAME = "mantissa-core"
 
 # Sibling checkout when this repo lives next to mantissa/:
@@ -29,7 +26,11 @@ def load_mantissa():
     """
     try:
         import mantissa
-        return mantissa
+        # Run from the folder that holds the checkouts, Python also finds the
+        # repository directory mantissa/ and imports it as an empty namespace.
+        if hasattr(mantissa, "Mantissa"):
+            return mantissa
+        del sys.modules["mantissa"]
     except ImportError:
         pass
     # The checkout ships either a module (mantissa.py) or a package
@@ -51,5 +52,10 @@ def engine():
     """Return the shared ``mantissa.Mantissa`` instance, loading it on first use."""
     global _tk
     if _tk is None:
-        _tk = load_mantissa().Mantissa()
+        tk = load_mantissa().Mantissa()
+        if not hasattr(tk, "bce_logits"):        # new in 0.2.12
+            raise ImportError(
+                f"{MANTISSA_PIP_NAME} is too old: 0.2.12 or newer is needed — "
+                f"run: pip install --upgrade {MANTISSA_PIP_NAME}")
+        _tk = tk
     return _tk

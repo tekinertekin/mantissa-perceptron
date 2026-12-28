@@ -6,13 +6,14 @@ Two classic training rules, selected by ``rule=``:
   update only on a misclassified sample, ``w += lr * t * x`` with targets
   t in {-1, +1}. Converges in finitely many mistakes on linearly separable
   data (Novikoff, 1962) and is invariant to ``lr`` when weights start at
-  zero. The per-sample forward pass runs in mantissa (``tk_linear_forward``);
-  the update itself is a single axpy.
+  zero.
 - ``"delta"`` — the Widrow-Hoff least-mean-squares rule (Widrow & Hoff,
   1960), a.k.a. ADALINE: SGD on the squared error of the *linear* output.
-  The entire step (forward + gradient + weight update) is one call into
-  mantissa's ``tk_train_step_f32``. Better behaved on non-separable data,
-  where the pure perceptron rule oscillates forever.
+  Better behaved on non-separable data, where the pure perceptron rule
+  oscillates forever.
+
+Either way an epoch is one call into mantissa. Training and prediction are
+float32 throughout.
 
 mantissa's backward pass defines the STEP/SIGN derivative as 0 (see
 mantissa ``include/activations.h``), so a step activation cannot be trained
@@ -26,11 +27,15 @@ trailing-underscore fitted attributes) without claiming compatibility.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from ._engine import engine, load_mantissa
 
 __all__ = ["Perceptron"]
+
+_BLOCK = 1 << 16        # rows converted to float32 at a time when predicting
 
 
 class Perceptron:
@@ -39,10 +44,11 @@ class Perceptron:
     Parameters
     ----------
     lr : float
-        Learning rate. Irrelevant to the decision boundary under
-        ``rule="perceptron"`` (zero-init makes updates scale-invariant);
-        matters under ``rule="delta"`` — keep it small on wide inputs
-        (LMS stability bound shrinks with feature count).
+        Learning rate of ``rule="delta"``. Keep it below 1 / (|x|^2 + 1) for
+        the longest sample x, or steps may overshoot; that bound shrinks with
+        the number of features. ``rule="perceptron"`` ignores it: starting
+        from zero, it would scale ``w_`` and ``b_`` and leave the boundary
+        where it is, so training runs at 1.
     epochs : int
         Maximum passes over the data. Training stops early at the end of
         any epoch with zero misclassified training samples.
@@ -74,6 +80,10 @@ class Perceptron:
             raise ValueError(f"rule must be 'perceptron' or 'delta', got {rule!r}")
         self.lr = float(lr)
         self.epochs = int(epochs)
+        if not (math.isfinite(self.lr) and self.lr > 0.0):
+            raise ValueError(f"lr must be positive and finite, got {lr}")
+        if self.epochs < 1:
+            raise ValueError(f"epochs must be at least 1, got {epochs}")
         self.rule = rule
         self.shuffle = bool(shuffle)
         self.seed = int(seed)
@@ -81,7 +91,9 @@ class Perceptron:
     # -- training -----------------------------------------------------------
 
     def fit(self, X, y):
-        X = self._check_X(X)
+        X = np.ascontiguousarray(self._check_X(X), dtype=np.float32)
+        if not np.isfinite(X).all():
+            raise ValueError("X contains nan or infinity")
         y = np.asarray(y).ravel()
         if len(y) != len(X):
             raise ValueError(f"X has {len(X)} rows but y has {len(y)}")
@@ -94,127 +106,33 @@ class Perceptron:
         self.w_ = np.zeros(d, dtype=np.float32)
         self.b_ = np.zeros(1, dtype=np.float32)
         self.errors_ = []
-
-        tk = engine()
         identity = load_mantissa().IDENTITY
         rng = np.random.default_rng(self.seed)
+        # Binds the buffers once; w_ and b_ are updated in place from C.
+        trainer = engine().trainer(self.w_, X, t, n, 1, d, bias=self.b_)
+        z = np.empty(n, dtype=np.float32)
 
-        # Hoist per-fit invariants out of the epoch loop: attribute lookups,
-        # the engine handle, and the activation id are constant across epochs.
-        w, b, lr = self.w_, self.b_, self.lr        # w/b mutated in place by C
-        shuffle, is_perceptron = self.shuffle, self.rule == "perceptron"
-        errors = self.errors_
-
-        # Preferred path: a pre-bound training session (mantissa v0.1.14+).
-        # Measured on banknote (1030x4, M4): the per-epoch wrapper calls spent
-        # more time re-deriving ctypes pointers for the SAME five buffers than
-        # in the C epoch itself (perceptron_epoch ~9.8 us of which ~3 us C).
-        # tk.trainer() binds W/X/targets/bias once per fit; per-epoch calls
-        # then pass only lr and the visit order. Same C entry points,
-        # bit-identical weight trajectories.
-        trainer = (tk.trainer(w, X, t, n, 1, d, bias=b)
-                   if hasattr(tk, "trainer") else None)
-
-        # Fallback feature-detection for older engines only — inspect.signature
-        # costs ~14 us per fit (measured), a fifth of an iris fit, so it must
-        # not run on the trainer path.
-        if trainer is None:
-            import inspect
-            have_ord = shuffle and "order" in inspect.signature(tk.train_epoch).parameters
-            have_pe = hasattr(tk, "perceptron_epoch")
-
-        # Persistent scratch: the post-epoch forward output (delta mistake
-        # count) and the host-side shuffle buffer — allocated once, reused
-        # every epoch instead of a fresh allocation per epoch.
-        z = np.empty(n, dtype=np.float32) if not is_perceptron else None  # post-epoch count buffer
-        Xe = (np.empty((n, d), dtype=np.float32)
-              if (trainer is None and not is_perceptron and shuffle) else None)
-
-        if trainer is not None:
-            for epoch in range(self.epochs):
-                # rng.permutation(n).astype(int32) measured FASTER per epoch
-                # than batching all epochs' orders with rng.permuted or an
-                # in-place int32 shuffle (6.4 vs 11.3 / 11.9 us at n=1030) —
-                # keep the obvious form.
-                order = (rng.permutation(n).astype(np.int32)
-                         if shuffle else None)
-                if is_perceptron:
-                    mistakes = trainer.perceptron_epoch(lr, order=order)
-                else:
-                    trainer.train_epoch(identity, lr, order=order)
-                    # errors_ is a POST-epoch count on purpose: LMS updates on
-                    # every sample, so only the final weights certify
-                    # convergence (Rosenblatt's in-epoch zero is exact).
-                    trainer.margins(z)
-                    mistakes = int(np.count_nonzero((z + b[0]) * t <= 0.0))
-                errors.append(mistakes)
-                if mistakes == 0:
-                    break
-            self.n_epochs_ = len(self.errors_)
-            self.converged_ = self.errors_[-1] == 0
-            return self
-
-        for epoch in range(self.epochs):
-            if is_perceptron:
-                order = (rng.permutation(n).astype(np.int32)
-                         if shuffle else None)
-                if have_pe:
-                    # One C call per epoch (tk_perceptron_epoch_f32,
-                    # mantissa v0.1.14): same rule, same in-epoch mistake
-                    # count, ~314x fewer FFI crossings. Pure float32 — on a
-                    # narrow-dtype engine build the old per-sample path
-                    # quantized W/x through the storage type each forward,
-                    # so decisions can differ at the margin; f32 end-to-end
-                    # is the documented semantic now.
-                    mistakes = tk.perceptron_epoch(w, X, t, n, 1, d, lr,
-                                                   bias=b, order=order)
-                else:
-                    idx = order if order is not None else range(n)
-                    mistakes = 0
-                    for i in idx:
-                        zi = tk.linear_forward(w, X[i], b, 1, d, identity)[0]
-                        if t[i] * zi <= 0.0:                # mistake (0-margin counts)
-                            w += lr * t[i] * X[i]
-                            b += lr * t[i]
-                            mistakes += 1
+        for _ in range(self.epochs):
+            # Measured faster than drawing all epochs' orders at once or
+            # shuffling an int32 array in place (docs/LEARNINGS.md, L9).
+            order = rng.permutation(n).astype(np.int32) if self.shuffle else None
+            if self.rule == "perceptron":
+                mistakes = trainer.perceptron_epoch(1.0, order=order)
             else:
-                # delta: the WHOLE epoch is one C call (tk_train_epoch_f32) —
-                # sequential SGD identical to per-sample train_step calls, but
-                # one FFI crossing per epoch instead of one per sample
-                # (mantissa v0.1.11; measured ~140x on this exact pattern).
-                if have_ord:
-                    # order= applies the shuffle inside the single crossing —
-                    # no permuted copies of X/targets. errors_ stays a
-                    # POST-epoch count on purpose: LMS updates on every
-                    # sample (correct ones included), so an in-epoch zero
-                    # would not certify that the FINAL weights separate the
-                    # data — the convergence early-stop needs the post-epoch
-                    # pass. (Rosenblatt differs: it updates only on
-                    # mistakes, so its in-epoch zero is exact.)
-                    order = (rng.permutation(n).astype(np.int32)
-                             if shuffle else None)
-                    tk.train_epoch(w, X, t, n, 1, d, identity,
-                                   lr, bias=b, order=order)
-                    tk.linear_forward(X, w, None, out_dim=n, in_dim=d,
-                                      act=identity, out=z)
-                    mistakes = int(np.count_nonzero((z + b[0]) * t <= 0.0))
-                elif shuffle:
-                    order = rng.permutation(n)
-                    np.take(X, order, axis=0, out=Xe)       # reuse buffer
-                    te = t[order]                           # already contiguous
-                    tk.train_epoch(w, Xe, te, n, 1, d, identity, lr, bias=b)
-                    tk.linear_forward(X, w, None, out_dim=n, in_dim=d,
-                                      act=identity, out=z)
-                    mistakes = int(np.count_nonzero((z + b[0]) * t <= 0.0))
-                else:
-                    tk.train_epoch(w, X, t, n, 1, d, identity, lr, bias=b)
-                    tk.linear_forward(X, w, None, out_dim=n, in_dim=d,
-                                      act=identity, out=z)
-                    mistakes = int(np.count_nonzero((z + b[0]) * t <= 0.0))
-            errors.append(mistakes)
+                loss = trainer.train_epoch(identity, self.lr, order=order)
+                if not math.isfinite(loss):
+                    self._raise_diverged(X)
+                # Counted after the epoch: this rule moves the weights on every
+                # sample, so only the final ones can be said to separate the
+                # data. (The other rule moves them on mistakes only; there, an
+                # epoch without one is proof.)
+                trainer.margins(z)
+                mistakes = int(np.count_nonzero((z + self.b_[0]) * t <= 0.0))
+            self.errors_.append(mistakes)
             if mistakes == 0:
                 break
-
+        if not np.isfinite(self.w_).all():       # overflowed in the last epoch
+            self._raise_diverged(X)
         self.n_epochs_ = len(self.errors_)
         self.converged_ = self.errors_[-1] == 0
         return self
@@ -224,16 +142,24 @@ class Perceptron:
     def decision_function(self, X):
         """Signed margins w·x + b, shape (n_samples,).
 
-        One threaded C call for the whole batch: X (n×d, row-major) is passed
-        as the layer's weight matrix and w as its input, so the GEMV computes
-        X @ w — mantissa's row-parallel kernel does the batch for free.
+        One threaded C call: with the samples as the weight matrix and w as
+        the input, the engine's row-parallel matrix-vector product computes
+        them all at once.
         """
+        if not hasattr(self, "w_"):
+            raise RuntimeError("model has no weights — call fit() first")
         X = self._check_X(X, n_features=self.w_.shape[0])
-        z = np.empty(X.shape[0], dtype=np.float32)
-        engine().linear_forward(X, self.w_, None,
-                                out_dim=X.shape[0], in_dim=X.shape[1],
-                                act=load_mantissa().IDENTITY, out=z)
-        return z + self.b_[0]
+        n, d = X.shape
+        z = np.empty(n, dtype=np.float32)
+        tk, identity = engine(), load_mantissa().IDENTITY
+        for s in range(0, n, _BLOCK):
+            rows = np.ascontiguousarray(X[s:s + _BLOCK], dtype=np.float32)
+            tk.linear_forward_batch(rows, self.w_, None, None, z[s:s + _BLOCK],
+                                    1, len(rows), d, identity)
+        z += self.b_[0]
+        if not np.isfinite(z).all():
+            raise ValueError("X contains nan or infinity")
+        return z
 
     def predict(self, X):
         return np.where(self.decision_function(X) > 0.0,
@@ -245,9 +171,15 @@ class Perceptron:
 
     # -- internals ----------------------------------------------------------
 
+    def _raise_diverged(self, X):
+        bound = 1.0 / (float(np.einsum("ij,ij->i", X, X).max()) + 1.0)
+        raise ValueError(f"training diverged: lr={self.lr:g} is too large for "
+                         f"these features. Standardize them, or use an lr below "
+                         f"{bound:.1g}")
+
     @staticmethod
     def _check_X(X, n_features=None):
-        X = np.ascontiguousarray(X, dtype=np.float32)
+        X = np.asarray(X)
         if X.ndim != 2:
             raise ValueError(f"X must be 2-D (n_samples, n_features), got ndim={X.ndim}")
         if n_features is not None and X.shape[1] != n_features:
