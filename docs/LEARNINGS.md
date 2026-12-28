@@ -191,6 +191,24 @@ win. No vibes; numbers or a plan to get them.
   with `importlib.util.find_spec` (no import); only the TF worker pays TF's
   ~450 MB.
 
+## L10. The trick that made predict fast also made it imprecise
+
+- Batch predict passed the samples as the layer's *weights*, to get the
+  row-parallel kernel. `linear_forward` rounds weights to the storage type, so
+  the data itself went through bfloat16. Training did not. On
+  `X = [1, 3, 2.003]`, `y = [0, 1, 1]` the model converged and then scored 2/3.
+  `linear_forward_batch` takes the same shape without rounding, at the same
+  speed.
+- nan compares false with everything, including `<= 0`. A diverged delta fit had
+  no mistakes, so it stopped early and called itself converged.
+- The benchmark ran its contenders in a fixed order, and the one after TensorFlow
+  measured about 20% slow on identical code. Order is random now, and one
+  contender runs twice to show the noise.
+- The mistake-driven rule's accuracy on pima is not a number but a range:
+  computing the standardization in float64 instead of float32 moved it from 0.661
+  to 0.599, and stopping some epochs earlier or later moves it between 0.60 and
+  0.78.
+
 ---
 
-*Add entries below as L10, L11, ... during development.*
+*Add entries below as L11, L12, ... during development.*
