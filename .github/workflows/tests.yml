@@ -1,0 +1,32 @@
+name: tests
+
+# Runs against the engine from its main branch, so a change there that breaks
+# this package shows up before it is released.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: perceptron
+      - uses: actions/checkout@v4
+        with:
+          repository: tekinertekin/mantissa
+          path: mantissa
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install numpy pytest
+      - run: make -C mantissa lib
+      - run: python -m pytest -q
+        working-directory: perceptron
+        env:
+          PYTHONPATH: ${{ github.workspace }}/mantissa/python:${{ github.workspace }}/perceptron
