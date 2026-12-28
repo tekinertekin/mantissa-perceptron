@@ -5,25 +5,23 @@
 [![Engine](https://img.shields.io/badge/engine-mantissa-00599C.svg)](https://github.com/tekinertekin/mantissa)
 
 Perceptron classifier in Python, powered by the mantissa C engine. Rosenblatt
-+ ADALINE rules, classic UCI datasets, honest benchmarks vs scikit-learn and
-TensorFlow — faster fit than scikit-learn on every dataset, 3.6× leaner RAM,
-~4× faster batch predict.
++ ADALINE rules, classic UCI datasets, benchmarks vs scikit-learn and
+TensorFlow — Rosenblatt's rule trains faster than scikit-learn's on all five
+datasets, and predicts about 4× faster.
 
 **Rosenblatt's perceptron, with a C engine.**
 
 A minimal binary classifier (`fit` / `predict` / `score`) whose compute runs
 in [mantissa](https://github.com/tekinertekin/mantissa) — a fast, memory-lean
-neural-network core in C. The Python layer is thin on purpose: the forward
-pass, and under the delta rule the entire training step, happen in C on
-zero-copy float32 buffers.
+neural-network core in C. The Python layer is thin on purpose: an epoch of
+either rule is one call into C, on zero-copy float32 buffers.
 
 Two classic rules, both honest about what they are:
 
 - `rule="perceptron"` — Rosenblatt (1958), mistake-driven; converges in
   finitely many mistakes on linearly separable data (Novikoff, 1962).
-- `rule="delta"` — Widrow-Hoff LMS / ADALINE (1960); each step is a single
-  `tk_train_step_f32` call into the engine. The one to use when the data is
-  not separable.
+- `rule="delta"` — Widrow-Hoff LMS / ADALINE (1960). The one to use when the
+  data is not separable.
 
 Both rules are unpacked in plain language (with the papers) in
 [New to perceptrons?](#new-to-perceptrons-the-four-ideas-in-this-package)
@@ -55,10 +53,9 @@ pip install mantissa-perceptron
 
 This pulls in the engine (`mantissa-core`) automatically.
 
-From a checkout (works today, no PyPI needed): clone this repo next to
-[mantissa](https://github.com/tekinertekin/mantissa), build the engine
-(`make dist` there), then `pip install -e .` here — the package finds the
-sibling checkout automatically.
+From a checkout: clone this repo next to
+[mantissa](https://github.com/tekinertekin/mantissa), then
+`pip install ./mantissa` and `pip install -e ./mantissa-perceptron`.
 
 ## Quickstart
 
@@ -102,7 +99,8 @@ theorem promises.
 Hoff, 1960, "Adaptive Switching Circuits", *IRE WESCON Convention Record*)
 updates on *every* sample, not just mistakes: it runs gradient descent on
 the squared error of the **linear** output `w·x + b` before the step is
-applied — `w += lr·(t − w·x − b)·x`. Because the objective is a smooth bowl
+applied — `w += 2·lr·(t − w·x − b)·x`, the 2 being the derivative of the
+square. Because the objective is a smooth bowl
 rather than a count of mistakes, it settles to the least-squares boundary
 even when no perfect separator exists — the case where the mistake-driven
 rule oscillates forever. That is the rule to reach for on non-separable
@@ -163,88 +161,83 @@ examples — the *measured* accuracy per dataset and rule is in
 
 <!-- BEGIN:ACCURACY (owned by Dev A — bench/accuracy.py output; do not edit outside these markers) -->
 Test accuracy on the held-out 25% (stratified split, seed 42, features
-standardized on train statistics only), 100 epochs. The `perceptron` rule
-uses `lr=1.0` (the boundary is lr-invariant at zero-init); the `delta`
-(ADALINE) rule's `lr` is tuned per dataset on the **train set only** over
-{0.001, 0.003, 0.01, 0.03}. Numbers as measured by `python -m bench.accuracy`.
+standardized on train statistics only), 100 epochs. The `perceptron` rule has no
+learning rate to choose; the `delta` (ADALINE) rule's `lr` is tuned per dataset
+on the **train set only**, from 0.0001 to 0.03. Numbers as measured by
+`python -m bench.accuracy`.
 
 | dataset | n | d | rule | lr | train acc | test acc | epochs run | converged |
 |---|---|---|---|---|---|---|---|---|
-| iris | 100 | 4 | perceptron | 1 | 1.000 | 1.000 | 3 | yes |
-| iris | 100 | 4 | delta | 0.001 | 1.000 | 1.000 | 1 | yes |
-| banknote | 1372 | 4 | perceptron | 1 | 0.991 | 0.980 | 100 | no |
-| banknote | 1372 | 4 | delta | 0.001 | 0.980 | 0.968 | 100 | no |
-| breast_cancer | 569 | 30 | perceptron | 1 | 0.995 | 0.944 | 100 | no |
-| breast_cancer | 569 | 30 | delta | 0.001 | 0.970 | 0.937 | 100 | no |
-| sonar | 208 | 60 | perceptron | 1 | 0.929 | 0.788 | 100 | no |
-| sonar | 208 | 60 | delta | 0.001 | 0.910 | 0.731 | 100 | no |
-| pima | 768 | 8 | perceptron | 1 | 0.674 | 0.661 | 100 | no |
+| iris | 100 | 4 | perceptron | — | 1.000 | 1.000 | 3 | yes |
+| iris | 100 | 4 | delta | 0.0001 | 1.000 | 1.000 | 1 | yes |
+| banknote | 1372 | 4 | perceptron | — | 0.991 | 0.980 | 100 | no |
+| banknote | 1372 | 4 | delta | 0.0001 | 0.980 | 0.968 | 100 | no |
+| breast_cancer | 569 | 30 | perceptron | — | 0.995 | 0.944 | 100 | no |
+| breast_cancer | 569 | 30 | delta | 0.0003 | 0.972 | 0.958 | 100 | no |
+| sonar | 208 | 60 | perceptron | — | 0.936 | 0.788 | 100 | no |
+| sonar | 208 | 60 | delta | 0.0003 | 0.917 | 0.750 | 100 | no |
+| pima | 768 | 8 | perceptron | — | 0.625 | 0.599 | 100 | no |
 | pima | 768 | 8 | delta | 0.001 | 0.780 | 0.771 | 100 | no |
 
 iris is linearly separable, so the perceptron converges to a perfect
-boundary (Novikoff). banknote and breast_cancer are nearly separable. On
-the non-separable sets the honest picture shows: sonar (60 features, 208
-samples) overfits — high train, weak test; pima is genuinely hard for a
-linear model, and there the delta rule's smoother LMS objective beats the
-oscillating mistake-driven rule on both train and test.
+boundary (Novikoff). banknote and breast_cancer are nearly separable. sonar
+(60 features, 208 samples) overfits — high train, weak test.
+
+On pima the mistake-driven rule never settles, and its row is one snapshot of
+that: stopped anywhere between epoch 85 and 115, its test accuracy is between
+0.60 and 0.78. Always answering "no diabetes" gives 0.65. The delta rule
+settles, at 0.77.
 <!-- END:ACCURACY -->
 
 ### Speed and memory vs famous implementations
 
 <!-- BEGIN:BENCH (owned by Dev B — bench/speed.py + bench/plots.py; do not edit outside these markers) -->
-On the largest dataset (**banknote**, 1372×4, 100-epoch cap, 15 interleaved
-repeats, medians):
+On the largest dataset (**banknote**, 1372×4, 100-epoch cap, medians of 15 runs):
 
 | contender | fit (ms) ↓ | predict (ms) ↓ | peak RSS (MB) ↓ |
 |-----------|-----------:|---------------:|----------------:|
-| ours (perceptron) | **1.27** | 0.013 | **26.8** |
-| ours (delta)      | 2.90 | 0.010 | **26.7** |
-| scikit-learn      | 1.38 | 0.050 | 96.4 |
-| numpy (hand-rolled) | 52.98 | **0.006** | 26.7 |
-| pure Python       | 39.34 | 0.091 | 26.7 |
-| TensorFlow        | 1005.39 | 0.051 | 479.4 |
+| ours (perceptron) | 1.22 | 0.013 | 28.9 |
+| ours (delta) | 2.74 | 0.013 | 29.0 |
+| scikit-learn | 1.47 | 0.053 | 97.5 |
+| numpy (hand-rolled) | 52.21 | 0.006 | 29.0 |
+| pure Python | 39.49 | 0.090 | 29.0 |
+| TensorFlow | 964.69 | 0.052 | 469.5 |
 
 *torch omitted — not importable in this environment; the harness includes it
 automatically when it is.*
 
-**The story of this table is the three engine releases it forced.** The first
-run measured our fits at **661 ms (delta)** and **535 ms (Rosenblatt)** — every
-training sample paid a Python→C crossing. Each finding went upstream
-([`docs/LEARNINGS.md`](docs/LEARNINGS.md)): mantissa v0.1.11 moved the delta
-epoch into one C call (661 → 4.4 ms), the dataset-epoch primitives moved the
-Rosenblatt rule and the shuffle order in as well, and v0.1.14 attacked what
-profiling showed was left — the crossings themselves:
+Fit time in ms on all five:
 
-- **Rosenblatt: 535 → 1.81 → 1.27 ms (420×)** — one `tk_perceptron_epoch_f32`
-  call per epoch, mistake count included; then `tk.trainer()` (v0.1.14) binds
-  the W/X/targets/bias pointers once per fit instead of re-deriving them every
-  epoch (measured: the old per-epoch call spent ~7 µs of its 9.8 µs on ctypes
-  pointer conversion, only ~3 µs in C). **Now faster than scikit-learn's
-  Cython SGD on all five datasets**, *with* honest early stopping (we stop at
-  zero training mistakes; sklearn with `tol=None` never does — on separable
-  data our fit is a few epochs, not 100).
-- **Delta: 661 → 3.68 → 2.90 ms** — ordered epochs (the shuffle permutation
-  crosses as an int32 index array; no per-epoch row copies), the same
-  pre-bound pointers, plus one post-epoch convergence pass, kept deliberately:
-  LMS updates on every sample, so only a post-epoch count certifies the final
-  weights (an in-epoch count was measured faster but rejected on exactly that
-  semantic). The residual gap to sklearn is the rule, not the plumbing: LMS
-  writes the weights on *every* sample where the mistake-driven rules write
-  only on errors.
-- **Memory: 26.8 MB vs scikit-learn's 96.4 — 3.6× leaner**; TensorFlow's
-  import alone peaks at 479 MB, 18× ours.
-- **Batch predict: 0.013 ms — ~4× faster than scikit-learn** (one
-  threaded C call into a caller buffer).
-- **Accuracy: unchanged and at parity with scikit-learn** — the v0.1.14
-  trainer is pinned bit-identical to the previous path (same C entry points,
-  same RNG stream), and the `bench/accuracy.py` re-run under mantissa v0.2.3
-  confirms byte-identical results.
-- **TensorFlow, honestly measured:** the same mistake-driven rule with the
-  whole epoch compiled as one `@tf.function` graph (tracing excluded, like
-  imports). Sequential per-sample updates are simply not TF's shape — each
-  `tf.while_loop` step dispatches kernels — so it lands ~800× behind the C
-  epoch. Its batch predict (0.051 ms) is competitive; the gap is the training
-  loop, not the framework's math.
+| dataset | ours (perceptron) | ours (delta) | scikit-learn |
+|---|---:|---:|---:|
+| iris | 0.04 | 0.04 | 0.40 |
+| banknote | 1.22 | 2.74 | 1.47 |
+| breast_cancer | 0.91 | 2.12 | 1.16 |
+| sonar | 0.72 | 1.36 | 0.98 |
+| pima | 1.18 | 1.94 | 1.58 |
+
+How far to trust this: `ours_perceptron` runs twice in every round, under two
+names. Identical code came out within 2% on fit (13% on iris, whose fits take
+0.04 ms) and within 7% on predict. Smaller differences than that mean nothing.
+
+- **The mistake-driven rule trains 1.2–1.4× faster than scikit-learn's** on the
+  four sets that use the full 100 epochs. On iris it is 9×, mostly because we
+  stop at zero mistakes and scikit-learn with `tol=None` does not.
+- **The delta rule is slower than scikit-learn's perceptron**, except on iris. It
+  writes the weights on every sample, the other rule only on mistakes, and it
+  makes one more pass per epoch to count them.
+- **Predict is about 4× faster than scikit-learn** and about half as fast as
+  `X @ w + b` in numpy: at this size, calling into C costs more than the work.
+- **Memory is what an import costs.** We, numpy and pure Python are all at 29 MB,
+  the interpreter with numpy loaded; scikit-learn's import brings 97 and
+  TensorFlow's 470. The data is far too small to show anything else.
+- **TensorFlow**: the whole epoch is one `@tf.function` graph (tracing excluded,
+  like imports). Sequential per-sample updates are not its shape — every step
+  dispatches kernels.
+
+The first version of this package needed 535 ms for the Rosenblatt fit and 661
+for delta, because every sample crossed from Python to C. How that went down is
+in [`docs/LEARNINGS.md`](docs/LEARNINGS.md).
 
 ![test accuracy per dataset: ours vs scikit-learn](https://raw.githubusercontent.com/tekinertekin/mantissa-perceptron/main/assets/accuracy.png)
 ![median fit time per dataset per contender, log scale](https://raw.githubusercontent.com/tekinertekin/mantissa-perceptron/main/assets/fit_time.png)
@@ -252,9 +245,7 @@ profiling showed was left — the crossings themselves:
 
 **Fairness caveats.**
 - scikit-learn's `Perceptron` is Cython SGD doing strictly more bookkeeping per
-  epoch than the naive rule; our remaining per-epoch overhead is one ctypes
-  crossing plus the Python-side `rng.permutation` (6.4 µs at n=1030 — measured
-  faster than every batching alternative we tried).
+  epoch than the naive rule.
 - We set `tol=None` on scikit-learn to disable its early stopping and equalize
   the 100-epoch budget; our early stop fires only at zero training mistakes.
 - `numpy`/`pure Python` implement the same mistake-driven rule in-process and
@@ -264,19 +255,15 @@ profiling showed was left — the crossings themselves:
   ~100× slower still and would have benchmarked the interpreter, not TF.
 
 **Environment.** Apple M4 · Python 3.9.6 · numpy 2.0.2 · scikit-learn 1.6.1 ·
-TensorFlow 2.20.0 · mantissa 0.2.3 dtype bfloat16 · threads default(10) ·
-2026-07-14. Full raw samples and versions in `bench/results/speed.json`
-(regenerable, gitignored). Re-measured for the v0.2.3 engine (an audit
-release that does not touch this package's code path): every median
-reproduced within ±3% of the previous run and no ratio moved — day-to-day
-machine noise the interleaved protocol is designed to absorb.
+TensorFlow 2.20.0 · mantissa 0.2.12 · 2026-12-28. Raw samples and versions in
+`bench/results/speed.json` (regenerable, gitignored).
 <!-- END:BENCH -->
 
 ### Methodology
 
 Fixed protocol: stratified 75/25 split (seed 42), features standardized on
 train statistics only, epochs capped identically for every contender.
-Timings are medians over interleaved repeats on one machine (library
+Timings are medians over repeats in random order on one machine (library
 versions and CPU recorded in `bench/results/speed.json`); peak RSS is
 measured per contender in a fresh subprocess, import cost included, because
 that is what a user pays. *Measure, don't assume.*
