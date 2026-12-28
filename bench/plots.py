@@ -86,8 +86,8 @@ def _load(name):
 
 def _short_env(env) -> str:
     bits = [env.get("cpu", "?"), f"Python {env.get('python', '?')}"]
-    if env.get("mantissa_dtype"):
-        bits.append(f"mantissa {env['mantissa_dtype']}")
+    if env.get("mantissa"):
+        bits.append(f"mantissa {env['mantissa']}")
     if env.get("date"):
         bits.append(env["date"])
     return "  ·  ".join(bits)

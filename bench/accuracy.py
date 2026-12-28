@@ -5,9 +5,9 @@ under the fixed protocol. This file is owned by Dev A.
 
 Protocol (fixed — do not vary per dataset except where marked):
   - datasets.split(X, y, test_size=0.25, seed=42, standardize=True)
-  - rule="perceptron": lr=1.0 (boundary is lr-invariant), epochs=100, seed=0
+  - rule="perceptron": lr=1.0 (the rule ignores it), epochs=100, seed=0
   - rule="delta": epochs=100, seed=0, lr tuned per dataset over
-    {0.001, 0.003, 0.01, 0.03} on the TRAIN set only (report the chosen lr)
+    DELTA_LR_GRID on the TRAIN set only (report the chosen lr)
   - accuracy = Perceptron.score on the held-out test set
 
 Outputs:
@@ -41,8 +41,8 @@ TEST_SIZE = 0.25
 SPLIT_SEED = 42
 EPOCHS = 100
 MODEL_SEED = 0
-PERCEPTRON_LR = 1.0                       # boundary is lr-invariant at zero-init
-DELTA_LR_GRID = (0.001, 0.003, 0.01, 0.03)
+PERCEPTRON_LR = 1.0                       # ignored by this rule
+DELTA_LR_GRID = (0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03)
 
 _RESULTS = Path(__file__).resolve().parent / "results" / "accuracy.json"
 
@@ -59,7 +59,10 @@ def _tune_delta_lr(Xtr, ytr) -> float:
     """
     best_lr, best_train = DELTA_LR_GRID[0], -1.0
     for lr in DELTA_LR_GRID:
-        train_acc = _fit("delta", lr, Xtr, ytr).score(Xtr, ytr)
+        try:
+            train_acc = _fit("delta", lr, Xtr, ytr).score(Xtr, ytr)
+        except ValueError:                    # diverged: so will larger ones
+            break
         if train_acc > best_train:
             best_lr, best_train = lr, train_acc
     return best_lr

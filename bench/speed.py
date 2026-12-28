@@ -18,12 +18,16 @@ Contenders (same data, same split, same epochs cap, seeded):
 
 Methodology — this house measures, never assumes:
   - TIME: fit() wall time only (data already loaded and split; exclude
-    imports). R=15 repeats, INTERLEAVED round-robin (A,B,C,... x15) so
-    thermal/background drift hits every contender equally. Report the
-    median; keep raw samples in the JSON. time.perf_counter().
+    imports). R=15 rounds, every contender once per round in a new random
+    order (seeded), so that neither drift nor always running after the same
+    neighbour favours anyone. Report the median; keep raw samples in the
+    JSON. time.perf_counter().
+  - ours_perceptron runs twice per round under two names. The ratio of the
+    two medians ("aa_ratio") is what this harness reports for identical code:
+    differences between contenders smaller than that mean nothing.
   - Also time batch predict() over the test set (median of 100 calls).
   - PEAK RSS: one (contender, dataset) per fresh subprocess; the child
-    imports its own library, runs fit once, then reports
+    imports its own library, runs fit and predict once, then reports
     resource.getrusage(RUSAGE_SELF).ru_maxrss on stdout. Import cost is
     deliberately included: it is what a user pays. Normalize units —
     ru_maxrss is BYTES on macOS, KiB on Linux.
@@ -37,10 +41,11 @@ Outputs: bench/results/speed.json (schema below; plots.py consumes it).
 speed.json schema:
 {
   "env": {"cpu": "...", "python": "3.x", "numpy": "...", "sklearn": "...",
-          "mantissa_dtype": "bfloat16", "threads": "...", "date": "..."},
+          "mantissa": "0.2.12", "threads": "...", "date": "..."},
   "protocol": {"epochs": 100, "repeats": 15, "test_size": 0.25, "split_seed": 42},
   "fit_ms":     {"<dataset>": {"<contender>": {"median": 1.23, "samples": [...]}}},
   "predict_ms": {"<dataset>": {"<contender>": {"median": 0.01, "samples": [...]}}},
+  "aa_ratio":   {"<dataset>": {"fit": 1.01, "predict": 0.99}},
   "peak_rss_mb": {"<dataset>": {"<contender>": 34.5}}
 }
 
@@ -52,6 +57,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import random
 
 # Keep TensorFlow's C++ banner out of benchmark output (set before any TF
 # import anywhere in the process).
@@ -61,6 +67,7 @@ import sys
 import time
 import warnings
 from datetime import datetime, timezone
+from importlib import metadata
 from pathlib import Path
 from statistics import median
 
@@ -81,6 +88,7 @@ PREDICT_CALLS = 100
 TEST_SIZE = 0.25
 SPLIT_SEED = 42
 LR = 0.01
+_AGAIN = "ours_perceptron again"
 DATASETS = ["iris", "banknote", "breast_cancer", "sonar", "pima"]
 
 
@@ -367,16 +375,17 @@ def _rss_mb() -> float:
 
 
 def _run_worker(contender: str, dataset: str) -> int:
-    """Fresh subprocess: import the contender's library, fit once, print peak
-    RSS in MB. Import cost is included on purpose — it is what a user pays."""
+    """Fresh subprocess: import the contender's library, fit and predict once, print
+    peak RSS in MB. Import cost is included on purpose — it is what a user pays."""
     spec = {name: (build, px, py) for name, build, px, py in _contenders()}.get(contender)
     if spec is None:
         print(f"unknown contender {contender!r}", file=sys.stderr)
         return 2
     build, prep_X, prep_y = spec
-    Xtr, _Xte, ytr, _yte = _load_split(dataset)
+    Xtr, Xte, ytr, _yte = _load_split(dataset)
     est = build()
     est.fit(prep_X(Xtr), prep_y(ytr))
+    est.predict(prep_X(Xte))
     print(f"{_rss_mb():.4f}")
     return 0
 
@@ -395,8 +404,11 @@ def _measure_rss(contender: str, dataset: str) -> float:
 # --- timing ----------------------------------------------------------------
 
 def _time_dataset(dataset, contenders):
-    """Interleaved round-robin timing for one dataset. Returns
-    (fit_ms, predict_ms) dicts keyed by contender."""
+    """Timing for one dataset. Returns (fit_ms, predict_ms) dicts keyed by
+    contender, and the A/A ratios."""
+    first = contenders[0]
+    contenders = contenders + [(_AGAIN,) + first[1:]]
+    order = random.Random(SPLIT_SEED)
     Xtr, Xte, ytr, yte = _load_split(dataset)
     # Prepare native data once per contender (not timed).
     data = {}
@@ -404,23 +416,22 @@ def _time_dataset(dataset, contenders):
         data[name] = (prep_X(Xtr), prep_X(Xte), prep_y(ytr))
 
     fit_samples = {name: [] for name, *_ in contenders}
-    # FIT: outer loop repeats, inner loop contenders -> true round-robin.
     for _ in range(REPEATS):
-        for name, build, prep_X, prep_y in contenders:
+        for name, build, prep_X, prep_y in order.sample(contenders, len(contenders)):
             Xtr_n, _Xte_n, ytr_n = data[name]
             est = build()
             t0 = time.perf_counter()
             est.fit(Xtr_n, ytr_n)
             fit_samples[name].append((time.perf_counter() - t0) * 1000.0)
 
-    # PREDICT: fit one model per contender, then round-robin batch predict.
+    # PREDICT: fit one model per contender, then batch predict.
     fitted = {}
     for name, build, prep_X, prep_y in contenders:
         Xtr_n, _Xte_n, ytr_n = data[name]
         fitted[name] = build().fit(Xtr_n, ytr_n)
     predict_samples = {name: [] for name, *_ in contenders}
     for _ in range(PREDICT_CALLS):
-        for name, build, prep_X, prep_y in contenders:
+        for name, build, prep_X, prep_y in order.sample(contenders, len(contenders)):
             _Xtr_n, Xte_n, _ytr_n = data[name]
             model = fitted[name]
             t0 = time.perf_counter()
@@ -430,7 +441,9 @@ def _time_dataset(dataset, contenders):
     fit_ms = {n: {"median": median(s), "samples": s} for n, s in fit_samples.items()}
     predict_ms = {n: {"median": median(s), "samples": s}
                   for n, s in predict_samples.items()}
-    return fit_ms, predict_ms
+    aa = {kind: round(ms.pop(_AGAIN)["median"] / ms[first[0]]["median"], 3)
+          for kind, ms in (("fit", fit_ms), ("predict", predict_ms))}
+    return fit_ms, predict_ms, aa
 
 
 # --- environment -----------------------------------------------------------
@@ -467,10 +480,9 @@ def _env_block(contenders) -> dict:
     except ImportError:
         env["sklearn"] = None
     try:
-        from mantissa_perceptron import engine
-        env["mantissa_dtype"] = engine().dtype
-    except Exception:
-        env["mantissa_dtype"] = None
+        env["mantissa"] = metadata.version("mantissa-core")
+    except metadata.PackageNotFoundError:
+        env["mantissa"] = "unknown"
     if any(n == "torch" for n, *_ in contenders):
         import torch
         env["torch"] = torch.__version__
@@ -491,10 +503,11 @@ def main() -> int:
     names = [n for n, *_ in contenders]
     print(f"contenders: {', '.join(names)}")
 
-    fit_ms, predict_ms, peak_rss_mb = {}, {}, {}
+    fit_ms, predict_ms, aa_ratio, peak_rss_mb = {}, {}, {}, {}
     for dataset in DATASETS:
-        print(f"\n[{dataset}] timing (R={REPEATS}, interleaved) ...")
-        f, p = _time_dataset(dataset, contenders)
+        print(f"\n[{dataset}] timing (R={REPEATS}) ...")
+        f, p, aa_ratio[dataset] = _time_dataset(dataset, contenders)
+        print(f"  same code twice: {aa_ratio[dataset]}")
         fit_ms[dataset] = f
         predict_ms[dataset] = p
         for name in names:
@@ -513,6 +526,7 @@ def main() -> int:
                      "test_size": TEST_SIZE, "split_seed": SPLIT_SEED},
         "fit_ms": fit_ms,
         "predict_ms": predict_ms,
+        "aa_ratio": aa_ratio,
         "peak_rss_mb": peak_rss_mb,
     }
     RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
