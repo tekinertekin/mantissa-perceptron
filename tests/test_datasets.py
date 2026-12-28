@@ -62,3 +62,9 @@ def test_split_is_stratified_seeded_and_leak_free(name, n, d):
 def test_unknown_dataset_raises():
     with pytest.raises(KeyError):
         datasets.load("not_a_dataset")
+
+
+def test_split_leaves_a_constant_column_alone():
+    X = np.c_[np.full(300, 0.1), np.arange(300)]
+    Xtr, Xte, _, _ = datasets.split(X, np.arange(300) % 2)
+    assert abs(Xtr[:, 0]).max() < 1e-5 and abs(Xte[:, 0]).max() < 1e-5

@@ -153,9 +153,9 @@ def split(X, y, test_size: float = 0.25, seed: int = 42, standardize: bool = Tru
     X_train, X_test = X[~test_mask], X[test_mask]
     y_train, y_test = y[~test_mask], y[test_mask]
     if standardize:
-        mu = X_train.mean(axis=0)
-        sd = X_train.std(axis=0)
-        sd[sd == 0.0] = 1.0
+        mu = X_train.mean(axis=0, dtype=np.float64)
+        sd = X_train.std(axis=0, dtype=np.float64)
+        sd[sd <= 1e-12 * np.abs(mu)] = 1.0          # constant, up to rounding
         X_train = (X_train - mu) / sd
         X_test = (X_test - mu) / sd
     return (np.ascontiguousarray(X_train, dtype=np.float32),
