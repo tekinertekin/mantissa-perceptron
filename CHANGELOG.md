@@ -5,7 +5,7 @@ them are in [docs/LEARNINGS.md](docs/LEARNINGS.md).
 
 ---
 
-## v0.2.0 — unreleased
+## v0.2.0 (December 29, 2026)
 
 - Prediction is float32, like training. It used to round samples and weights to
   bfloat16.
